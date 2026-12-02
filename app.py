@@ -6,6 +6,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
 import streamlit as st
+import sklearn.compose._column_transformer as _column_transformer
 from car_features import RAW_COLUMNS, parse_cars
 
 BASE=Path(__file__).resolve().parent
@@ -13,6 +14,12 @@ st.set_page_config(page_title='Цена автомобиля',page_icon='🚘',l
 
 @st.cache_resource
 def load_model():
+    # The model was saved with sklearn 1.6.1. Newer sklearn releases removed
+    # this private list subclass, although it is still present in the pickle.
+    if not hasattr(_column_transformer, '_RemainderColsList'):
+        class _RemainderColsList(list):
+            pass
+        _column_transformer._RemainderColsList = _RemainderColsList
     with (BASE/'car_price_model.pickle').open('rb') as f:
         return pickle.load(f)
 
