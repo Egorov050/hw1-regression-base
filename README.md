@@ -2,6 +2,8 @@
 
 Решение [базового задания №1](https://github.com/Murcha1990/ML_AI26/blob/main/homeworks/base/HW1_Regression_with_inference_base.ipynb).
 
+Репозиторий решения: https://github.com/Egorov050/hw1-regression-base
+
 ## Результаты
 
 | model         |   train_R2 |   test_R2 |         train_MSE |          test_MSE |    cv_R2 |   within_10pct |
