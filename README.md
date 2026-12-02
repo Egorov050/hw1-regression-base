@@ -26,8 +26,10 @@
 ## Как запустить ноутбук
 
 ```bash
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-notebook.txt
 ```
+
+Для одного только приложения достаточно `requirements.txt`.
 
 После установки откройте `HW1_Regression_base_solution.ipynb` и выполните ячейки по порядку.
 

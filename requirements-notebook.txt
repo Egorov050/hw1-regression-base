@@ -1,0 +1,6 @@
+-r requirements.txt
+ydata-profiling==4.16.1
+nbformat>=5.10
+nbclient>=0.10
+ipykernel>=6.29
+pytest>=8.3
