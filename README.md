@@ -4,6 +4,10 @@
 
 Репозиторий: https://github.com/Egorov050/hw1-regression-base
 
+## Демо приложения
+
+Streamlit-приложение: https://hw1-regression-base-2jcjmca7yhx99d6t6egzdt.streamlit.app/
+
 ## Что внутри
 
 - `HW1_Regression_base_solution.ipynb` — решение задания и расчёты;
