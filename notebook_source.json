@@ -1,0 +1,290 @@
+[
+  {
+    "type": "markdown",
+    "source": "# Стоимость автомобиля — base\n\n[Исходное задание](https://github.com/Murcha1990/ML_AI26/blob/main/homeworks/base/HW1_Regression_with_inference_base.ipynb). Python 3.12. Запускать из корня проекта после установки requirements.txt. CSV и модуль car_features.py включены в проект.\n\nСледуем базовому варианту: удаляем torque и name, не добавляем бренд или новые признаки. Гиперпараметры выбираем на train по 10-fold CV. Внутри каждого фолда заново обучаются заполнение пропусков, масштабирование и OHE."
+  },
+  {
+    "type": "code",
+    "source": "import itertools\nimport json\nimport pickle\nimport random\nfrom pathlib import Path\nimport numpy as np\nimport pandas as pd\nimport matplotlib.pyplot as plt\nimport seaborn as sns\nfrom IPython.display import display, Markdown, FileLink\nfrom ydata_profiling import ProfileReport\nfrom sklearn.linear_model import LinearRegression, Ridge, Lasso, ElasticNet\nfrom sklearn.metrics import r2_score, mean_squared_error\nfrom sklearn.model_selection import GridSearchCV, KFold\nfrom sklearn.preprocessing import StandardScaler\nfrom car_features import parse_cars, numeric_pipeline, car_pipeline, NUMERIC, CATEGORICAL\n\nrandom.seed(42)\nnp.random.seed(42)\npd.set_option('display.max_columns', 30)\nsns.set_theme(style='whitegrid')\nPath('results').mkdir(exist_ok=True)\ncv = KFold(n_splits=10, shuffle=True, random_state=42)"
+  },
+  {
+    "type": "markdown",
+    "source": "Давайте зафиксируем важный момент.\n\n**Задание 0 (0 баллов).**\nИзучите и ответьте на вопрос: для чего фиксируем сиды в домашках?"
+  },
+  {
+    "type": "markdown",
+    "source": "Фиксируем seed, чтобы воспроизводились выборка точек на графиках и разбиение CV. Это позволяет сравнивать модели на одинаковых фолдах. Seed не фиксирует версии библиотек, поэтому зависимости также записаны в requirements.txt. Для обычного МНК случайности в обучении нет."
+  },
+  {
+    "type": "markdown",
+    "source": "# **Часть 1 | EDA и визуализация**\n\nПервая часть состоит из классических шагов EDA:\n\n- Базовый EDA и обработка признаков (1.5 балла)\n- Визуализации признаков и их анализ (1 балл)\n\nВсего за эту часть можно набрать 2.5 балла."
+  },
+  {
+    "type": "markdown",
+    "source": "## **Простейший EDA и обработка признаков (1.5 балла)**"
+  },
+  {
+    "type": "code",
+    "source": "raw_train = pd.read_csv('data/cars_train.csv')\nraw_test = pd.read_csv('data/cars_test.csv')\nprint('Размеры train / test:', raw_train.shape, raw_test.shape)\ndisplay(raw_train.head())"
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 1 (0.45 балла)**\n\nВы уже встречались с pandas в первой половине семестра. Теперь будем постоянно (кроме некоторых случаев) использовать его для анализа данных и наслаивать навыки. Выполните операции, направленные на практику основных действий с `pandas`:\n\n**0.1 балла**\n- [ ] Отобразите 30 случайных строк тренировочного датасета.\n- [ ] Отобразите первые 5 и последние 5 объектов тестового датасета\n- [ ] Посмотрите, есть ли в датасете пропуски. Запишите/выведите названия колонок, для которых есть пропущенные значения\n- [ ] Посмотрите, есть ли в данных явные дубликаты\n\n\n**0.2 балла**\nОтветьте на вопросы:\n- [ ] О чём можно сделать выводы, используя случайные/верхние/нижние строки? А о чем нельзя?\n- [ ] Достаточно ли метода duplicated для анализа дубликатов? Почему?\n\n**0.15 балла**\n- [ ] Постройте дашборд, используя [ydata-profiling](https://github.com/ydataai/ydata-profiling)"
+  },
+  {
+    "type": "code",
+    "source": "display(raw_train.sample(30,random_state=42))\ndisplay(raw_test.head(5))\ndisplay(raw_test.tail(5))"
+  },
+  {
+    "type": "code",
+    "source": "missing = pd.DataFrame({'train':raw_train.isna().sum(), 'test':raw_test.isna().sum()})\ndisplay(missing.loc[missing.sum(axis=1)>0])\nprint('Полные дубли train / test:', raw_train.duplicated().sum(), raw_test.duplicated().sum())\nprofile = ProfileReport(raw_train, title='Автомобили — train', minimal=True)\nprofile.to_file('results/eda_profile.html')\ndisplay(FileLink('results/eda_profile.html'))\ndisplay(Markdown(f'В train **{raw_train.duplicated().sum()}** полных дублей. '\n    f'У цены диапазон {raw_train.selling_price.min():,.0f}–{raw_train.selling_price.max():,.0f} рупий. '\n    'В профиле видны пропуски технических характеристик; mileage, engine, max_power и torque '\n    'пока имеют строковый тип. Редкие дорогие автомобили образуют длинный правый хвост. '\n    'Использован компактный режим профиля, корреляции исследуем отдельно.'))"
+  },
+  {
+    "type": "markdown",
+    "source": "По отдельным строкам видны названия столбцов, единицы измерения и примеры категорий. Случайная выборка менее зависит от порядка строк, чем head/tail, но 30 наблюдений недостаточно для выводов о распределениях и качестве всей базы. duplicated обнаруживает только точные совпадения выбранных полей: опечатки, пробелы, разные цены или пробег могут скрывать дубли."
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 2 (0.5 балла)**\n\nНа прошлом шаге вы рассмотрели дубликаты. Однако дубликат может быть связан не только с полным повторением информации в нескольких строках, но и частичным. Например, объект мог быть внесён в базу данных с разным значением целевой переменной. В этом шаге займемся такими дублями!\n\n**Ваши действия:**\n\n- [ ] Посмотрите, есть ли в трейне объекты с одинаковым признаковым описанием (целевую переменную следует исключить). Если есть, то сколько? (0.1 балла)\n- [ ] Отобразите такие объекты (0.15 балла)\n- [ ] Удалите повторяющиеся строки. Если при одинаковом признаковом описании цены на автомобили отличаются, то оставьте первую строку по этому автомобилю (0.15 балла)\n- [ ]  Обновите индексы строк таким образом, чтобы они шли от 0 без пропусков (0.1 балла)\n"
+  },
+  {
+    "type": "code",
+    "source": "feature_cols = raw_train.columns.drop('selling_price').tolist()\nrepeated = raw_train.duplicated(subset=feature_cols,keep=False)\nprint('В повторяющихся группах:', repeated.sum())\nprint('Удаляем повторов:', raw_train.duplicated(subset=feature_cols).sum())\ndisplay(raw_train.loc[repeated])\ntrain_raw = raw_train.drop_duplicates(subset=feature_cols).reset_index(drop=True)\nassert train_raw.shape == (5840,13)\nassert train_raw.index.equals(pd.RangeIndex(len(train_raw)))\nprint('После удаления:',train_raw.shape)\n# Отдельно оцениваем пересечение исходного test и train; test не меняем.\ntrain_keys = set(map(tuple,train_raw[feature_cols].fillna('<NA>').to_numpy()))\noverlap = np.array([tuple(row) in train_keys for row in raw_test[feature_cols].fillna('<NA>').to_numpy()])\nprint('Test-строк с точным набором признаков из train:',int(overlap.sum()))"
+  },
+  {
+    "type": "markdown",
+    "source": "Скрытые дубли могут отличаться регистром, пробелами, сокращением комплектации или небольшим изменением пробега. Кандидатов можно искать после нормализации названий и группировки по модели, году и техническим характеристикам. Без VIN совпадение не доказывает, что это один автомобиль: такие группы требуют проверки. Удалены только точные совпадения признаков в train. Пересечение с test может завысить оценку обобщения; фиксированный test задания сохраняем и в конце дополнительно посмотрим непересекающиеся строки."
+  },
+  {
+    "type": "code",
+    "source": "df_train=train_raw.copy()\ndf_test=raw_test.copy()\nassert df_train.shape==(5840,13)"
+  },
+  {
+    "type": "markdown",
+    "source": "Отлично! Мы избавились от маленьких и явных проблем. Теперь перейдем к более сложным недостаткам полученной таблицы.\n\n### **Задание 3 (0.25 балла)**\n\nВы могли заметить, что с признаками ``mileage, engine, max_power и torque`` всё не очень хорошо. Они распознаются как строки (можно убедиться в этом, вызвав `data.dtypes`). Однако эти переменные не являются категориальными — они — числа. Соответственно, нужно привести их к числовому виду.\n\n**Задача:**\n* [ ] Уберите единицы измерения для признаков ``mileage, engine, max_power``.\n* [ ] Приведите тип данных к ``float``.\n* [ ] Удалите столбец ``torque``\n\n\n**Важно**\n- Все действия нужно производить над обоими датасетами — `train` и `test`.\n- Столбец ``torque`` мы удаляем для простоты. В идеальном случае, его также стоило бы предобработать."
+  },
+  {
+    "type": "code",
+    "source": "parsed_train=parse_cars(train_raw)\nparsed_test=parse_cars(raw_test)\nassert 'torque' not in parsed_train and 'torque' not in parsed_test\ndisplay(parsed_train[['mileage','engine','max_power']].head())\ndisplay(parsed_train[['mileage','engine','max_power']].dtypes)"
+  },
+  {
+    "type": "markdown",
+    "source": "Из mileage, engine и max_power извлечены числа. Пустая или некорректная строка превращается в NaN. Torque удалён по условию, а не преобразован в новые признаки. У mileage разные исходные единицы для топлива и газа; в категориальной модели fuel позволяет учитывать это различие."
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 4 (0.15 балла)**\n\nВ Задании 1 мы обнаружили пропуски. Давайте избавимся от них.\n\n**Шаг 1 (0.05 балла)**\n- [ ] Заполните пропуски в столбцах медианами. Убедитесь, что после заполнения пропусков не осталось. Заполнение пропусков проводите для обоих наборов данных, если необходимо\n\n**Важно!**\n\nПри заполнении пропусков и в тестовом, и тренировочном наборах данных вы определяетесь со стратегией предобработки пропущенных значений при потенциальной работе модели.\n\nТак как в теоретическом случае вы не имеете доступа к тестовой выборке, то заполняемое значение (у нас — медиана) вы считаете по *тренировочному* набору данных и им же заполняете *тестовый*."
+  },
+  {
+    "type": "code",
+    "source": "numeric_cols = NUMERIC + ['seats']\nbefore = parsed_train[numeric_cols].describe()\nmedians = parsed_train[numeric_cols].median()\n# Отдельная заполненная копия для EDA; для CV используем незаполненную.\ndf_train, df_test = parsed_train.copy(), parsed_test.copy()\ndf_train[numeric_cols] = df_train[numeric_cols].fillna(medians)\ndf_test[numeric_cols] = df_test[numeric_cols].fillna(medians)\nprint('Пропуски после заполнения:',df_train.isna().sum().sum(), df_test.isna().sum().sum())\nassert not df_train.isna().any().any() and not df_test.isna().any().any()\ndisplay(medians)"
+  },
+  {
+    "type": "markdown",
+    "source": "Для train и test используем медианы train. Медиана менее чувствительна к редким большим значениям, чем среднее. Среднее допустимо, но здесь распределения асимметричны. Для оценки CV медианы нужно обучать заново внутри каждого фолда: поэтому исходные parsed_train/parsed_test оставлены с пропусками."
+  },
+  {
+    "type": "markdown",
+    "source": "**Шаг 2 (0.1 балла)**\n\nТеперь, когда не осталось пропусков, давайте преобразуем столбцы к более подходящим типам. А именно столбцы ``engine`` и ``seats`` приведём к `int`.\n\n- [ ] Осуществите приведение столбцов к необходимому типу."
+  },
+  {
+    "type": "code",
+    "source": "for frame in [df_train,df_test]:\n    frame[['engine','seats']] = frame[['engine','seats']].astype(int)\ndisplay(df_train[['engine','seats']].dtypes)"
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 5 (0.15 балла)**\n\nОтлично! Мы провели \"косметическую\" предобработку и теперь готовы сделать важный шаг в контексте анализа данных. А именно — посмотреть на статистики!\n\n**Ваша задача:**\n- [ ] Посчитайте основные статистики по числовым столбцам для трейна и теста\n- [ ] Посчитайте основные статистики по категориальным столбцам для трейна и теста\n- [ ] Сделайте вывод.\n\n**Подсказка:**\n\nИспользуйте ``.describe()`` с нужным(и) аргументом(-ами).\n\n**Примечание:**\n\nБолее корректно рассматривать статистики до заполнения пропусков и после, чтобы убедиться, что мы не внесли каких-либо серьезных сдвигов в изначальные распределения."
+  },
+  {
+    "type": "code",
+    "source": "for label,frame in [('train',df_train),('test',df_test)]:\n print(label)\n display(frame.describe())\n display(frame.describe(include='object'))\nassert df_train.shape==(5840,12)\ndisplay(Markdown(f'В train средняя цена **{df_train.selling_price.mean():,.0f}**, '\n f'медиана **{df_train.selling_price.median():,.0f}**; в test — '\n f'**{df_test.selling_price.mean():,.0f}** и **{df_test.selling_price.median():,.0f}** рупий. '\n 'Разрыв среднего и медианы отражает дорогие автомобили в правом хвосте. '\n 'Пробег тоже асимметричен; большинство машин имеют пять мест. '\n 'Train и test близки по основным диапазонам, но редкие значения и частоты категорий различаются.'))"
+  },
+  {
+    "type": "code",
+    "source": "display(df_train[numeric_cols].describe())\ncomparison = pd.DataFrame({'mean_before':before.loc['mean'], 'mean_after':df_train[numeric_cols].mean(),\n 'median_before':before.loc['50%'], 'median_after':df_train[numeric_cols].median(),\n 'std_before':before.loc['std'], 'std_after':df_train[numeric_cols].std()})\ndisplay(comparison)\nchange = (comparison.mean_after-comparison.mean_before).abs().sort_values(ascending=False)\ndisplay(Markdown(f'Наибольшее абсолютное изменение среднего — у **{change.index[0]}**: '\n f'**{change.iloc[0]:.2f}** в его единицах. Медианное заполнение добавляет массу в центре '\n 'распределения и обычно уменьшает стандартное отклонение. Это изменение распределения, '\n 'даже если медиана остаётся прежней.'))"
+  },
+  {
+    "type": "markdown",
+    "source": "## **Визуализации (1 балл)**"
+  },
+  {
+    "type": "markdown",
+    "source": "Визуализация данных — важный шаг в работе. Визуализировать данные необходимо, например, чтобы:\n\n- Оценить распределения признаков самих по себе (это может натолкнуть вас на мысли о модели, которую можно использовать)\n- Сравнить распределения на `train` и `test` — чтобы проверить, насколько информация, на которой вы будете обучаться согласуется с той, на которой модель должна работать\n- Оценить есть ли явная связь признаков с целевой переменной\n\n**Важно:**\n\nЕсли распределения на `train` и `test` не совпадают, это не значит, что нужно перемешивать данные! Более корректно актуализировать задачу и уточнить, а не устарели ли данные `train`.\n\n**Если вы будете подгонять распределения, то можете встретиться с переобучением!**"
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 6 (0.4 балла)**\n\nШаг 1.\n- [ ] Воспользуйтесь `pairplot` из библиотеки `seaborn`, чтобы визуализировать попарные распределения числовых признаков для `train`\n- [ ] По полученному графику ответьте на вопросы:\n - Можно ли предположить на основе распределений связь признаков с целевой переменной?\n - Можно ли на основе распределений выдвинуть гипотезу о корреляциях признаков?\n\nШаг 2.\n\n- [ ] Постройте pairplot по тестовым данным\n- [ ] Ответьте на вопрос \"Похожими ли оказались совокупности при разделении на трейн и тест?\""
+  },
+  {
+    "type": "code",
+    "source": "plot_cols = numeric_cols + ['selling_price']\nfor label,frame in [('train',df_train),('test',df_test)]:\n    grid = sns.pairplot(frame[plot_cols],corner=True,diag_kind='hist',\n                        plot_kws={'s':6,'alpha':0.15},height=1.35)\n    grid.fig.suptitle(label,y=1.01)\n    grid.savefig(f'results/pairplot_{label}.png',dpi=100)\n    plt.show()"
+  },
+  {
+    "type": "markdown",
+    "source": "Мощность и объём двигателя положительно связаны с ценой, но зависимость неоднородна: дорогие автомобили образуют отдельный хвост. Год и цена также связаны, а большой пробег чаще встречается у дешёвых машин. Engine и max_power связаны между собой — возможна мультиколлинеарность. В train и test похожи основные скопления, но крайние значения отличаются; test меньше и в нём нет самого дорогого train-автомобиля. Графики не дают оснований перемешивать исходное разбиение."
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 7 (0.35 балла)**\n\nИтак, вы выдвинули гипотезы о наличии связи. Теперь давайте оценим эту связь в числах.\n\n**Задание:**\n- [ ] Получите значения коэффициента корреляции Пирсона для тренировочного набора данных при помощи `DataFrame.corr()`\n- [ ] По полученным корреляциям постройте тепловую карту (`heatmap` из библиотеки seaborn)"
+  },
+  {
+    "type": "markdown",
+    "source": "- [ ] Ответьте на вопросы:\n - Какие 2 признака наименее скоррелированы между собой?\n - Между какими наблюдается довольно сильная положительная линейная зависимость?\n - Правильно ли, опираясь на данные, утверждать, что чем меньше год, тем, скорее всего, больше километров проехала машина к дате продажи?"
+  },
+  {
+    "type": "code",
+    "source": "corr = df_train[plot_cols].corr()\nfig,ax=plt.subplots(figsize=(10,8))\nsns.heatmap(corr,annot=True,fmt='.2f',center=0,cmap='coolwarm',ax=ax)\nfig.savefig('results/pearson.png',bbox_inches='tight');plt.show()\nfeature_corr=df_train[numeric_cols].corr()\npairs=feature_corr.where(np.triu(np.ones(feature_corr.shape),k=1).astype(bool)).stack()\nweak=pairs.abs().idxmin();strong=pairs.idxmax()\ndisplay(Markdown(f'Среди **признаков без целевой переменной** минимальная связь у {weak}: '\n f'**{pairs[weak]:.4f}**; максимальная положительная — {strong}: **{pairs[strong]:.4f}**. '\n f'Корреляция года с пробегом **{corr.loc[\"year\",\"km_driven\"]:.3f}**: более старые машины '\n 'обычно имеют больший пробег. Это тенденция, не правило для каждой машины. '\n 'По умолчанию corr считает Pearson; доступны также Spearman, Kendall и callable.'))"
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 8 (0.25 балла)**\n\nЕсли вам кажется, что мы не попросили вас нарисовать какие-то очень важные зависимости, нарисуйте их **и поясните.**\n\n- [ ] Постройте хотя бы одну дополнительную визуализацию и объясните, что она показывает и почему это важно."
+  },
+  {
+    "type": "code",
+    "source": "fig,ax=plt.subplots(figsize=(8,4))\nsns.boxplot(data=df_train,x='transmission',y='selling_price',ax=ax)\nax.set_yscale('log');ax.set_title('Цена и коробка передач');ax.set_ylabel('Цена, рупии (log)')\nfig.savefig('results/transmission_price.png',bbox_inches='tight');plt.show()\ndisplay(df_train.groupby('transmission').selling_price.agg(['count','median']))"
+  },
+  {
+    "type": "markdown",
+    "source": "У автоматических коробок выше медианная цена. Это может отражать класс автомобиля, а не собственный эффект коробки. Категория transmission полезна для прогноза. Логарифмическая шкала позволяет видеть основную массу, не теряя дорогие машины."
+  },
+  {
+    "type": "markdown",
+    "source": "# **Часть 2 | Модель только на вещественных признаках**\n\nВ этой части вам предстоит обучить модель только на вещественных признаках. Почему только на них?\n\nЧем больше признаковое пространство — тем сложнее модель. А чем модель проще — тем лучше для скорости работы и интерпретации признаков.\n\nЗа задания этой части вы можете набрать 1.25 балла."
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 9 (0.05 балла)**\n\nСделайте тренировочный и тестовый наборы. Они уже даны, достаточно просто отделить целевой признак. Перед разбиением создайте копию датафрейма, который будет хранить только вещественные признаки и используйте его (то есть категориальные столбцы (все, кроме seats) необходимо удалить).\n\nВ переменные y_train и y_test запишите значения целевых переменных. Используйте уже имеющиеся данные train и test при разбиении. Если считаете уместным применить какую-то более хитрую технику разбиения — примените, но опишите, зачем."
+  },
+  {
+    "type": "code",
+    "source": "X_train=parsed_train[numeric_cols].copy()\nX_test=parsed_test[numeric_cols].copy()\ny_train=train_raw.selling_price.copy()\ny_test=raw_test.selling_price.copy()\nprint(X_train.shape,X_test.shape)\n# Пропуски в этих копиях намеренно оставлены: их заполняет Pipeline.\nmodels={};scores=[];predictions={}\ndef evaluate(name,model,train_x,test_x,cv_score=None):\n    train_pred,test_pred=model.predict(train_x),model.predict(test_x)\n    row={'model':name,'train_R2':r2_score(y_train,train_pred),'test_R2':r2_score(y_test,test_pred),\n         'train_MSE':mean_squared_error(y_train,train_pred),'test_MSE':mean_squared_error(y_test,test_pred),\n         'cv_R2':cv_score}\n    models[name]=model;predictions[name]=test_pred;scores.append(row)\n    display(pd.DataFrame([row]).set_index('model'))\n    return row"
+  },
+  {
+    "type": "markdown",
+    "source": "Числовые признаки: year, km_driven, mileage, engine, max_power и seats. Первые две выборки уже заданы автором: повторно train/test не делим. Для обучения берём копии до заполнения, чтобы imputer обучался внутри CV; для EDA выше использованы заполненные копии."
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 10 (0.2 балла)**\n\nПостроим нашу первую модель!\n- [ ] Обучите классическую линейную регрессию с дефолтными параметрами. Посчитайте $R^2$ и $MSE$ для трейна и для теста.\n- [ ] Сделайте выводы по значениям метрик качества.\n\n**Примечание:**\n\nЗдесь и далее $R^2$ и $MSE$ для трейна и для теста выводите везде, где требуется обучать модели, даже если в явном виде этого не просят. Иначе непонятно, как понять, насколько успешны наши эксперименты."
+  },
+  {
+    "type": "code",
+    "source": "linear=numeric_pipeline(LinearRegression(),scale=False).fit(X_train,y_train)\nlinear_row=evaluate('Linear',linear,X_train,X_test)\ndisplay(Markdown(f'Числовая регрессия: R² train = **{linear_row[\"train_R2\"]:.3f}**, '\n f'test = **{linear_row[\"test_R2\"]:.3f}**. '\n f'RMSE test = **{np.sqrt(linear_row[\"test_MSE\"]):,.0f} рупий**. '\n 'Небольшой разрыв R² сам по себе не доказывает отсутствие ошибок: '\n 'MSE сильно зависит от дорогих автомобилей. Нужны категории и отдельная относительная бизнес-метрика.'))"
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 11 (0.15 балла)**\n\nВсегда есть место совершенству. Поэтому давайте попробуем улучшить модель при помощи стандартизации признаков.\n\n- [ ] Стандартизируйте значения в тренировочных и тестовых данных. Стандартизатор **обучайте только на `train`**."
+  },
+  {
+    "type": "code",
+    "source": "scaled=numeric_pipeline(LinearRegression()).fit(X_train,y_train)\nscaled_row=evaluate('Linear scaled',scaled,X_train,X_test)\nassert np.allclose(predictions['Linear'],predictions['Linear scaled'],rtol=1e-5,atol=1e-3)\nprint('Максимальная разница предсказаний:',np.max(np.abs(predictions['Linear']-predictions['Linear scaled'])))"
+  },
+  {
+    "type": "markdown",
+    "source": "Стандартизация практически не меняет прогноз МНК со свободным членом: это обратимая смена масштаба столбцов. Она нужна для сопоставимости коэффициентов и корректного масштаба штрафов регуляризации."
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 12 (0.1 балла)**\n\nХотя стандартизация не помогла сильно прибавить в качестве, она открыла возможность интерпретировать важность признаков в модели. Правило интерпретации такое:\n\nЧем больше коэффициент $\\beta_i$ по модулю, тем важнее признак.\n\n**Ответьте на вопрос:**\n\n- [ ] Какой признак оказался наиболее информативным в предсказании цены?"
+  },
+  {
+    "type": "code",
+    "source": "coef=pd.Series(scaled.named_steps['model'].coef_,index=numeric_cols).sort_values(key=abs,ascending=False)\ndisplay(coef.to_frame('coefficient'))\ndisplay(Markdown(f'Максимальный по модулю стандартизированный коэффициент у **{coef.index[0]}** '\n f'(**{coef.iloc[0]:,.0f}**). Это изменение прогноза при росте признака на одно train-стандартное '\n 'отклонение при фиксированных остальных. При коррелирующих признаках нельзя считать '\n 'такой коэффициент самостоятельным причинным влиянием.'))"
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 13 (0.25 балла)**\n\nПопробуем улучшить нашу модель с помощью применения регуляризации. Для этого воспользуемся `Lasso` регрессией.  Кроме того, попробуйте использовать её теоретическое свойство отбора признаков, за счет зануления незначимых коэффициентов.\n\n**Задание:**\n\n- [ ] Обучите Lasso регрессию на тренировочном наборе данных со стандартизованными признаками. Оцените её качество\n- [ ] Проверьте, занулила ли L1-регуляризация с параметрами по умолчанию какие-нибудь веса? Предположите почему."
+  },
+  {
+    "type": "code",
+    "source": "lasso=numeric_pipeline(Lasso()).fit(X_train,y_train)\nevaluate('Lasso default',lasso,X_train,X_test)\nnzero=int(np.count_nonzero(lasso.named_steps['model'].coef_==0))\nprint('Нулевых весов:',nzero)\ndisplay(Markdown(f'При alpha=1 занулено **{nzero} из {len(numeric_cols)}** весов. '\n 'Масштаб целевой цены — сотни тысяч рупий, поэтому такой штраф слаб. '\n 'Стандартизация X не стандартизует y.'))"
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 14 Финальный рывок (0.5 балла)**\n\nДо этого мы с вами использовали `train` для обучения и `test` для прогнозирования. Но у нас есть ещё одна задача — подобрать оптимальные параметры модели. Для этого используем кросс-валидацию, описанную на семинарах.\n\nКроме того, выжмем максимум из модификаций регрессии. Построим `ElasticNet`. И сделаем всё по порядку.\n\n**Ваша задача 1:**\n\n- [ ] Перебором по сетке (с 10 фолдами) подберите оптимальные параметры для Lasso-регрессии. Вам пригодится класс [GridSearchCV](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GridSearchCV.html).\n- [ ] Ответьте на вопросы:\n - Сколько грид-сёрчу пришлось обучать моделей?\n - Какой коэффициент регуляризации у лучшей из перебранных моделей? Занулились ли какие-нибудь из весов при такой регуляризации?"
+  },
+  {
+    "type": "code",
+    "source": "lasso_search=GridSearchCV(numeric_pipeline(Lasso(max_iter=30000)),\n {'model__alpha':np.logspace(1,6,9)},cv=cv,scoring='r2',n_jobs=1,error_score='raise')\nlasso_search.fit(X_train,y_train)\nevaluate('Lasso CV',lasso_search.best_estimator_,X_train,X_test,lasso_search.best_score_)\nprint('Лучшие параметры:',lasso_search.best_params_)\nprint('Нулевых весов:',np.count_nonzero(lasso_search.best_estimator_.named_steps['model'].coef_==0))\nprint('CV обучений:',len(lasso_search.cv_results_['params'])*10,'+ 1 refit')"
+  },
+  {
+    "type": "markdown",
+    "source": "model__alpha задаёт силу L1-штрафа. Перебирается 9 значений × 10 фолдов = 90 обучений и одно финальное обучение на всём train. Медианы и StandardScaler обучаются внутри каждого фолда. Параметр выбирается по среднему validation R²; test в GridSearchCV не передаётся."
+  },
+  {
+    "type": "markdown",
+    "source": "**Ваша задача 2:**\n\n- [ ] Перебором по сетке (с 10 фолдами) подберите оптимальные параметры для [ElasticNet](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.ElasticNet.html) регрессии.\n- [ ] Ответьте на вопросы:\n - Сколько грид-сёрчу пришлось обучать моделей?\n - Какие гиперпараметры соответствуют лучшей (по выбранной метрике качества) из перебранных моделей?"
+  },
+  {
+    "type": "code",
+    "source": "enet_search=GridSearchCV(numeric_pipeline(ElasticNet(max_iter=30000)),\n {'model__alpha':np.logspace(-2,4,7),'model__l1_ratio':[.2,.5,.8]},\n cv=cv,scoring='r2',n_jobs=1,error_score='raise')\nenet_search.fit(X_train,y_train)\nevaluate('ElasticNet CV',enet_search.best_estimator_,X_train,X_test,enet_search.best_score_)\nprint('Лучшие параметры:',enet_search.best_params_)\nprint('CV обучений:',len(enet_search.cv_results_['params'])*10,'+ 1 refit')"
+  },
+  {
+    "type": "markdown",
+    "source": "7 значений alpha × 3 l1_ratio × 10 фолдов = 210 обучений, затем один refit. Alpha регулирует общую силу штрафа; l1_ratio — долю L1 относительно L2. Лучшие параметры указаны в фактическом результате выше. Одинаковые фолды позволяют сопоставить модели."
+  },
+  {
+    "type": "markdown",
+    "source": "# **Часть 3 | Добавляем категориальные фичи**\n\nПопробуем для улучшения модели дать ей больше признаков. Добавим категориальные фичи.\n\nЗа эту часть можно набрать 0.75 балла."
+  },
+  {
+    "type": "markdown",
+    "source": "**Задание 15 (0.1 балла)** Проанализируйте столбец `name`. Очевидно, что эта переменная является категориальной, однако категорий в ней много.\n\nВ этом домашнем задании мы предлагаем удалить его.\n\n**Ваша задача:**\n- [ ] Создайте `X_train_cat` и `X_test_cat` — копии `df_train` и `df_test` без целевой переменной (со всеми признаками, включая категориальные)\n- [ ] Удалите из них столбец `name`"
+  },
+  {
+    "type": "code",
+    "source": "print('Уникальных названий автомобилей:',df_train.name.nunique())\nX_train_cat=df_train.drop(columns=['selling_price','name']).copy()\nX_test_cat=df_test.drop(columns=['selling_price','name']).copy()\nassert X_train_cat.shape==(5840,10)\ndisplay(X_train_cat.describe(include='object'))\n# Для CV — те же признаки до заполнения пропусков и извлечения чисел.\nX_train_cat_raw=train_raw.drop(columns=['selling_price','name','torque']).copy()\nX_test_cat_raw=raw_test.drop(columns=['selling_price','name','torque']).copy()"
+  },
+  {
+    "type": "markdown",
+    "source": "В другом случае, конечно, мы могли бы предобработать данный столбец (например, выделить из названия марку автомобиля). В этом задании этого делать не нужно."
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 16 (0.4 балла)**\n\n- [ ] Закодируйте категориальные фичи и ``seats`` методом OneHot-кодирования. Обратите внимание, что во избежание мультиколлинеарности следует избавиться от одного из полученных столбцов при кодировании каждого признака методом OneHot."
+  },
+  {
+    "type": "code",
+    "source": "ohe_pipeline=car_pipeline(Ridge())\nohe_pipeline.fit(X_train_cat_raw,y_train)\nencoded=ohe_pipeline.named_steps['preprocess'].transform(parsed_train)\nprint('После кодирования:',encoded.shape)\nprint(ohe_pipeline.named_steps['preprocess'].get_feature_names_out())\nevaluate('Ridge alpha=1',ohe_pipeline,X_train_cat_raw,X_test_cat_raw)"
+  },
+  {
+    "type": "markdown",
+    "source": "OHE применяется к fuel, seller_type, transmission, owner и seats. Drop=\"first\" удаляет базовую категорию каждого признака, чтобы не было точной зависимости с intercept. Для новых категорий используется нулевой вектор: прогноз возможен, но неизвестная категория неотличима от базовой. Числовые столбцы стандартизованы, seats не дублируется среди числовых."
+  },
+  {
+    "type": "markdown",
+    "source": "### **Задание 17 (0.25 балла)**\nПовторим то, что делали на прошлом шаге для моделей на вещественных признаках, однако теперь с моделью `Ridge`.\n\n\n**Ваша задача:**\n- [ ] Переберите параметр регуляризации `alpha` для гребневой (ridge) регрессии с помощью класса `GridSearchCV`. В качестве параметров при объявлении GridSearchCV кроме модели укажите метрику качества $R^2$. Кроссвалидируйтесь по 10-ти фолдам.\n- [ ] Ответьте на вопрос: Удалось ли улучшить качество прогнозов?"
+  },
+  {
+    "type": "code",
+    "source": "ridge_search=GridSearchCV(car_pipeline(Ridge()),{'model__alpha':np.logspace(-2,5,10)},\n cv=cv,scoring='r2',n_jobs=1,error_score='raise')\nridge_search.fit(X_train_cat_raw,y_train)\nridge_row=evaluate('Ridge OHE CV',ridge_search.best_estimator_,X_train_cat_raw,X_test_cat_raw,ridge_search.best_score_)\nprint('Лучшие параметры:',ridge_search.best_params_)\ndisplay(Markdown(f'Test R² изменился с **{linear_row[\"test_R2\"]:.4f}** до '\n f'**{ridge_row[\"test_R2\"]:.4f}**, разница **{ridge_row[\"test_R2\"]-linear_row[\"test_R2\"]:+.4f}**. '\n 'Здесь изменились одновременно набор признаков и регуляризация; всю разницу нельзя '\n 'приписать одной только операции OHE.'))"
+  },
+  {
+    "type": "markdown",
+    "source": "# **Часть 4 | Бизнесовая (0.5 балла)**\n\n### **Задание 18 (0.5 балла)**\n\nВ мире бизнеса очень важно давать оценку качества модели понятную бизнесу, поэтому иногда заказчики приходят с кастомными метриками. Попробуем сделать такую для нашей задачи.\n\n**Описание метрики:**\n\nСреди всех предсказанных цен на авто нужно посчитать долю прогнозов, отличающихся от реальных цен на эти авто не более чем на 10% (в одну или другую сторону). Отклонение считается относительно **реальной** цены $y_i$:\n\n$$\\text{business\\_metric}(y, \\hat y) = \\frac{1}{n}\\sum_{i=1}^{n} \\mathbb{1}\\left[\\frac{|\\hat y_i - y_i|}{y_i} \\le 0.1\\right]$$\n\n**Ваша задача:**\n\n- [ ] Реализуйте метрику `business_metric`\n- [ ] Посчитайте метрику для всех обученных моделей и определите, какая лучше всего решает задачу бизнеса"
+  },
+  {
+    "type": "code",
+    "source": "def business_metric(y,pred):\n    y,pred=np.asarray(y,dtype=float),np.asarray(pred,dtype=float)\n    if y.shape!=pred.shape or not len(y) or np.any(y<=0):\n        raise ValueError('Нужны совпадающие непустые массивы и положительные цены')\n    return float(np.mean(np.abs(pred-y)<=0.1*y))\n\nbusiness=pd.Series({name:business_metric(y_test,pred) for name,pred in predictions.items()},name='within_10pct')\ndisplay(business.sort_values(ascending=False).to_frame())\ndisplay(Markdown(f'По попаданию в ±10% выигрывает **{business.idxmax()}**: '\n f'**{business.max():.1%}** автомобилей. Это доля точных по относительному допуску прогнозов, '\n 'а не R². Модель с высоким R² может плохо оценивать дешёвые машины.'))"
+  },
+  {
+    "type": "markdown",
+    "source": "# **Часть 5 | Оформление репозитория (2 балла)**\n\nДомашнее задание оформите как репозиторий на GitHub.\n\n---\n\n### Обязательные файлы:\n\n1. **`.ipynb`-ноутбук** со всеми экспериментами (0.5 балла):\n\n   * полный EDA,\n   * все шаги препроцессинга,\n   * обучение и сравнение моделей,\n   * сохранённые output’ы;\n   * ноутбук запускается сверху вниз без ошибок.\n\n2. **`.pickle`-файл** (0.5 балла), содержащий:\n\n   * обученную модель (или пайплайн `scaler + model`);\n   * параметры скейлинга;\n   * любые числовые объекты, необходимые для инференса внутри Streamlit-приложения.\n\n   Файл должен загружаться и делать предсказание на новых объектах.\n\n3. **`.md`-файл с выводами** о проделанной работе (1 балл):\n\n   * что было сделано (краткое описание каждого этапа), какие результаты были получены (метрики + интерпретация), что дало наибольший прирост качества (0.75 балла);\n   * что сделать не удалось и почему — это нормально и даже полезно (0.25 балла).\n\n\n### **За что могут быть сняты баллы:**\n\n* отсутствие `.pickle` с моделью / пайплайном;\n* слабая или неполная аналитика в `.md`-файле;\n* беспорядок в ноутбуке или неясная логика вычислений."
+  },
+  {
+    "type": "code",
+    "source": "results=pd.DataFrame(scores).set_index('model').join(business)\nresults.to_csv('results/metrics.csv')\ndisplay(results.sort_values('test_R2',ascending=False))\n# Итоговый сервис использует категориальный Ridge с alpha, подобранным по CV.\nfinal_model=ridge_search.best_estimator_\nbest_name='Ridge OHE CV'\nwith open('car_price_model.pickle','wb') as f:\n pickle.dump({'model':final_model,'name':best_name,'raw_columns':X_train_cat_raw.columns.tolist()},f)\nwith open('car_price_model.pickle','rb') as f:loaded=pickle.load(f)\nassert np.allclose(loaded['model'].predict(X_test_cat_raw.head()),final_model.predict(X_test_cat_raw.head()))\nclean_metrics={}\nif (~overlap).sum()>1:\n pred=final_model.predict(X_test_cat_raw.loc[~overlap])\n clean_metrics={'n':int((~overlap).sum()),'R2':r2_score(y_test.loc[~overlap],pred),\n                'MSE':mean_squared_error(y_test.loc[~overlap],pred)}\n print('Test без совпадений с train:',clean_metrics)\nX_test_cat_raw.head(10).to_csv('example_input.csv',index=False)\nweights=pd.Series(final_model.named_steps['model'].coef_,\n index=final_model.named_steps['preprocess'].get_feature_names_out(),name='coefficient')\nweights.to_csv('results/coefficients.csv')\nsummary={'selected_model':best_name,'test_overlap':int(overlap.sum()),'nonoverlap_test':clean_metrics,\n 'train_rows':len(train_raw),'test_rows':len(raw_test),'best_business':business.idxmax(),\n 'lasso_params':lasso_search.best_params_,'elasticnet_params':enet_search.best_params_,\n 'ridge_params':ridge_search.best_params_}\nPath('results/summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2))\nprint('Модель сохранена и успешно загружена.')"
+  },
+  {
+    "type": "markdown",
+    "source": "# **<font color=\"green\">Часть 6 | Создание интерактивного приложения на Streamlit (3 балла)</font>**"
+  },
+  {
+    "type": "markdown",
+    "source": "Вам необходимо создать интерактивное приложение на Streamlit (например, `app.py`), которое запускается командой\n\n```bash\nstreamlit run app.py\n```\n\nи опубликовать его в [Streamlit Community Cloud](https://streamlit.io/cloud). Приложение должно:\n\n- показывать основные информативные графики/гистограммы в рамках EDA (0.75 балла);\n- на вход запрашивать csv-файл с признаками объектов или запрашивать признаки объекта в окошках для ввода, и применять на поступивших объектах модель из `.pickle`-файла (1 балл);\n- визуализировать веса (коэффициенты) обученной модели (0.75 балла).\n\n**Оценка сервиса (0.5 балла).** Дополните `.md`-файл из Части 5 разделом об оценке приложения:\n\n* насколько приложение удобно в использовании;\n* что получилось визуализировать хорошо, а что — менее удачно;\n* какие ограничения или проблемы вы заметили;\n* какие улучшения планируете в следующей итерации.\n\n**Что нужно сдать:** код приложения в репозитории из Части 5 и ссылку на приложение в Streamlit Community Cloud.\n\n**За что могут быть сняты баллы:** приложение не запускается командой выше или ссылка на него не открывается."
+  },
+  {
+    "type": "markdown",
+    "source": "Код сервиса — app.py; команда запуска `streamlit run app.py`. Есть ручной ввод, CSV, EDA и коэффициенты. Оценка сервиса и инструкция публикации находятся в README.md. Ссылка Community Cloud указывается только после фактического развёртывания."
+  }
+]

@@ -1,0 +1,22 @@
+{
+  "selected_model": "Ridge OHE CV",
+  "test_overlap": 213,
+  "nonoverlap_test": {
+    "n": 787,
+    "R2": 0.5857815858596891,
+    "MSE": 77702896125.03067
+  },
+  "train_rows": 5840,
+  "test_rows": 1000,
+  "best_business": "Ridge OHE CV",
+  "lasso_params": {
+    "model__alpha": 749.8942093324558
+  },
+  "elasticnet_params": {
+    "model__alpha": 0.1,
+    "model__l1_ratio": 0.5
+  },
+  "ridge_params": {
+    "model__alpha": 0.01
+  }
+}
